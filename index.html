@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GenAI 核心技術教學圖卡系列</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-base: #090D16;
+      --cyan: #00F0FF;
+      --indigo: #6366F1;
+      --emerald: #10B981;
+      --rose: #F43F5E;
+      --card-bg: rgba(17, 24, 39, 0.85);
+      --border-subtle: rgba(0, 240, 255, 0.22);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(circle at 15% 15%, rgba(0, 240, 255, 0.12), transparent 40%),
+        radial-gradient(circle at 85% 85%, rgba(99, 102, 241, 0.14), transparent 45%),
+        linear-gradient(to right, rgba(0, 240, 255, 0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(0, 240, 255, 0.08) 1px, transparent 1px),
+        linear-gradient(to right, rgba(0, 240, 255, 0.035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(0, 240, 255, 0.035) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 160px 160px, 160px 160px, 32px 32px, 32px 32px;
+      color: #F3F4F6;
+      font-family: 'Inter', 'Noto Sans TC', sans-serif;
+      padding: 48px 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .container {
+      max-width: 1120px;
+      width: 100%;
+    }
+
+    header {
+      text-align: center;
+      margin-bottom: 48px;
+      padding: 32px 24px;
+      background: var(--card-bg);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      backdrop-filter: blur(10px);
+      box-shadow: 0 0 32px rgba(0, 240, 255, 0.06);
+    }
+
+    .sys-tag {
+      display: inline-block;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.8rem;
+      letter-spacing: 0.12em;
+      color: var(--cyan);
+      background: rgba(0, 240, 255, 0.1);
+      border: 1px solid rgba(0, 240, 255, 0.35);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+
+    h1 {
+      font-size: clamp(1.75rem, 3vw, 2.4rem);
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      margin-bottom: 12px;
+      background: linear-gradient(90deg, #FFFFFF, #A5F3FC);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .subtitle {
+      color: #9CA3AF;
+      font-size: 1.05rem;
+      line-height: 1.6;
+      max-width: 720px;
+      margin: 0 auto 16px;
+    }
+
+    .author-meta {
+      font-family: 'JetBrains Mono', 'Noto Sans TC', monospace;
+      font-size: 0.85rem;
+      color: #6B7280;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 24px;
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 28px 24px;
+      backdrop-filter: blur(10px);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .card:hover {
+      transform: translateY(-4px);
+      border-color: var(--cyan);
+      box-shadow: 0 12px 32px rgba(0, 240, 255, 0.14);
+    }
+
+    .card-badge {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--cyan);
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .card h2 {
+      font-size: 1.3rem;
+      line-height: 1.4;
+      margin-bottom: 12px;
+      color: #F9FAFB;
+    }
+
+    .card p {
+      color: #9CA3AF;
+      font-size: 0.95rem;
+      line-height: 1.65;
+      margin-bottom: 20px;
+    }
+
+    .metric-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.8rem;
+    }
+
+    .badge-red {
+      background: rgba(244, 63, 94, 0.15);
+      color: #FDA4AF;
+      border: 1px solid rgba(244, 63, 94, 0.4);
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+
+    .badge-green {
+      background: rgba(16, 185, 129, 0.15);
+      color: #6EE7B7;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+
+    .btn-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .btn {
+      text-align: center;
+      text-decoration: none;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      transition: all 0.2s ease;
+    }
+
+    .btn-primary {
+      background: rgba(0, 240, 255, 0.15);
+      color: var(--cyan);
+      border: 1px solid rgba(0, 240, 255, 0.5);
+    }
+
+    .btn-primary:hover {
+      background: var(--cyan);
+      color: #090D16;
+    }
+
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.05);
+      color: #E5E7EB;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+    }
+
+    .btn-secondary:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: #FFFFFF;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="sys-tag">GENAI VISUAL KNOWLEDGE SERIES // 2026</div>
+      <h1>生成式 AI 核心技術教學圖卡系列</h1>
+      <p class="subtitle">從模型推論算力加速、底層 GPU 記憶體架構突破，到外部知識檢索落地的完整視覺化學習路徑</p>
+      <div class="author-meta">高醫 醫管資系 113029047 李沛妍 ｜ 統一風格自動化 Agent 專案</div>
+    </header>
+
+    <main class="grid">
+      <!-- Card 01 -->
+      <article class="card">
+        <div>
+          <div class="card-badge"><span>GENAI CARD #01</span><span>INFERENCE</span></div>
+          <h2>KV Cache 推論加速：以空間換取時間的快取機制</h2>
+          <p>解決自回歸生成每多一字就重算歷史 Token 的瓶頸，快取歷史 Key 與 Value 矩陣，大幅降低單步運算成本。</p>
+          <div class="metric-row">
+            <span class="badge-red">重算 O(N²)</span>
+            <span class="badge-green">快取 O(N)</span>
+          </div>
+        </div>
+        <div class="btn-group">
+          <a class="btn btn-primary" href="./html/01-kv-cache-explained.html">互動網頁</a>
+          <a class="btn btn-secondary" href="./png/01-kv-cache-explained.png">A4 圖卡</a>
+        </div>
+      </article>
+
+      <!-- Card 02 -->
+      <article class="card">
+        <div>
+          <div class="card-badge"><span>GENAI CARD #02</span><span>MEMORY IO</span></div>
+          <h2>FlashAttention：打破 GPU 記憶體頻寬牆的 IO 感知演算法</h2>
+          <p>透過分塊計算（Tiling）與在線 Softmax，將中間結果留在高速片上 SRAM 重用，避免完整矩陣往返慢速 HBM。</p>
+          <div class="metric-row">
+            <span class="badge-red">HBM 空間 O(N²)</span>
+            <span class="badge-green">SRAM 空間 O(M)</span>
+          </div>
+        </div>
+        <div class="btn-group">
+          <a class="btn btn-primary" href="./html/02-flash-attention.html">互動網頁</a>
+          <a class="btn btn-secondary" href="./png/02-flash-attention.png">A4 圖卡</a>
+        </div>
+      </article>
+
+      <!-- Card 03 -->
+      <article class="card">
+        <div>
+          <div class="card-badge"><span>GENAI CARD #03</span><span>RETRIEVAL</span></div>
+          <h2>RAG 檢索核心：餘弦相似度與高維向量空間</h2>
+          <p>解析高維 Embedding 空間中「方向代表語意、長度代表詞頻強度」，利用向量夾角精準撈取相關知識片段。</p>
+          <div class="metric-row">
+            <span class="badge-red">受長度干擾 L2</span>
+            <span class="badge-green">方向不變性 cos(θ)</span>
+          </div>
+        </div>
+        <div class="btn-group">
+          <a class="btn btn-primary" href="./html/03-cosine-similarity-rag.html">互動網頁</a>
+          <a class="btn btn-secondary" href="./png/03-cosine-similarity-rag.png">A4 圖卡</a>
+        </div>
+      </article>
+    </main>
+  </div>
+</body>
+</html>
