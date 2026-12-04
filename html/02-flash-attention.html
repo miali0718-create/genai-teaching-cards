@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090D16">
+  <meta name="description" content="理解 FlashAttention 如何藉由分塊與 SRAM 重用，降低注意力計算的 HBM 資料搬移。">
+  <title>FlashAttention｜打破 GPU 記憶體頻寬牆的 IO 感知演算法</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #090D16;
+      --card: #111827;
+      --border: #1E293B;
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --cyan: #00F0FF;
+      --green: #10B981;
+      --rose: #F43F5E;
+      --mono: "JetBrains Mono", monospace;
+      --sans: "Inter", "Noto Sans TC", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    /* Keep this background in sync with the canonical template in specs/html-style.md. */
+    body {
+      margin: 0;
+      background-color: var(--page);
+      background-image:
+        radial-gradient(ellipse 78% 38% at 50% -8%, rgba(0, 240, 255, .11), transparent 72%),
+        radial-gradient(ellipse 44% 64% at 0% 48%, rgba(99, 102, 241, .075), transparent 74%),
+        radial-gradient(ellipse 44% 64% at 100% 58%, rgba(0, 240, 255, .055), transparent 74%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke='%2300F0FF' stroke-width='1' opacity='.08'%3E%3Cpath d='M32 25v14m-7-7h14M96 89v14m-7-7h14M128 25v14m-7-7h14'/%3E%3Cpath d='M32 64h18v16h18v16h28M128 96h-12V64h-20M32 128l8-8 8 8-8 8z'/%3E%3Crect x='57' y='57' width='14' height='14' rx='2'/%3E%3Crect x='121' y='25' width='14' height='14' rx='2'/%3E%3C/g%3E%3Cg fill='%2300F0FF' opacity='.08'%3E%3Ccircle cx='68' cy='96' r='2'/%3E%3Ccircle cx='96' cy='96' r='2'/%3E%3Ccircle cx='116' cy='64' r='2'/%3E%3C/g%3E%3C/svg%3E"),
+        linear-gradient(rgba(0, 240, 255, .065) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 240, 255, .065) 1px, transparent 1px),
+        linear-gradient(rgba(0, 240, 255, .03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 240, 255, .03) 1px, transparent 1px);
+      background-position: center top, left center, right center, 0 0, 0 0, 0 0, 0 0, 0 0;
+      background-repeat: no-repeat, no-repeat, no-repeat, repeat, repeat, repeat, repeat, repeat;
+      background-size: 100% 720px, 520px 100%, 520px 100%, 160px 160px, 160px 160px, 160px 160px, 32px 32px, 32px 32px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.8;
+    }
+
+    .page {
+      width: min(100% - 40px, 860px);
+      margin: 0 auto;
+      padding: 48px 0 72px;
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 22px;
+      padding: 13px 17px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: rgba(17, 24, 39, .85);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+      color: var(--muted);
+      font: 500 11px/1.6 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+    }
+
+    .status-item { display: flex; gap: 9px; align-items: baseline; }
+    .status-label { color: var(--cyan); }
+    .status-value { color: var(--text); letter-spacing: 0; text-transform: none; }
+    .status-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .status-tags .badge { font-size: 9px; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      display: inline-block;
+      margin-right: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 12px rgba(16, 185, 129, .55);
+    }
+
+    .eyebrow {
+      margin: 42px 0 12px;
+      color: var(--cyan);
+      font: 600 11px/1.5 var(--mono);
+      letter-spacing: .16em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      max-width: 800px;
+      margin: 0;
+      font-size: clamp(32px, 6vw, 48px);
+      font-weight: 700;
+      letter-spacing: -.045em;
+      line-height: 1.25;
+    }
+
+    .subtitle {
+      max-width: 740px;
+      margin: 16px 0 30px;
+      color: var(--muted);
+      font-size: clamp(15px, 2.5vw, 18px);
+    }
+
+    .card, .appendix {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: rgba(17, 24, 39, 0.85);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+    }
+
+    .card { padding: clamp(22px, 5vw, 40px); }
+    .section-label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0 0 28px;
+      color: var(--cyan);
+      font: 600 11px/1.5 var(--mono);
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+
+    .section-label::before {
+      width: 22px;
+      height: 1px;
+      content: "";
+      background: var(--cyan);
+    }
+
+    h2 {
+      margin: 34px 0 12px;
+      font-size: 21px;
+      line-height: 1.45;
+      letter-spacing: -.02em;
+    }
+
+    h3 {
+      margin: 27px 0 8px;
+      font-size: 16px;
+      line-height: 1.5;
+    }
+
+    p { margin: 10px 0 16px; }
+    .lead { color: var(--muted); font-size: 16px; }
+    strong { color: var(--text); font-weight: 600; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      vertical-align: .12em;
+      padding: 2px 8px;
+      border: 1px solid rgba(0, 240, 255, .34);
+      border-radius: 999px;
+      background: rgba(0, 240, 255, .09);
+      color: var(--cyan);
+      font: 500 .78em/1.6 var(--mono);
+      white-space: nowrap;
+    }
+
+    .badge.green {
+      border-color: rgba(16, 185, 129, .38);
+      background: rgba(16, 185, 129, .10);
+      color: var(--green);
+    }
+
+    .badge.rose {
+      border-color: rgba(244, 63, 94, .42);
+      background: rgba(244, 63, 94, .10);
+      color: var(--rose);
+    }
+
+    .formula {
+      position: relative;
+      margin: 20px 0 22px;
+      padding: 38px 20px 20px;
+      overflow-x: auto;
+      border: 1px solid #263449;
+      border-radius: 10px;
+      background: #080D17;
+    }
+
+    .formula::before {
+      position: absolute;
+      top: 0;
+      left: 0;
+      padding: 7px 12px;
+      border-right: 1px solid #263449;
+      border-bottom: 1px solid #263449;
+      border-radius: 0 0 8px 0;
+      color: var(--green);
+      content: "FORMULA";
+      font: 600 9px/1.4 var(--mono);
+      letter-spacing: .16em;
+    }
+
+    .formula .math-display { min-width: max-content; color: var(--text); }
+    .formula .katex-display { margin: .2em 0; text-align: left; }
+    .formula .katex { color: var(--text); }
+
+    ul, ol { padding-left: 1.35em; }
+    li { margin: 8px 0; padding-left: 3px; }
+    li::marker { color: var(--cyan); }
+
+    .callout {
+      margin: 24px 0;
+      padding: 16px 18px;
+      border: 1px solid rgba(0, 240, 255, .28);
+      border-left: 3px solid var(--cyan);
+      border-radius: 9px;
+      background: rgba(0, 240, 255, .045);
+    }
+
+    .callout p { margin: 0; }
+    .callout strong { color: var(--cyan); }
+
+    .table-wrap {
+      margin: 18px 0 22px;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(8, 13, 23, .42);
+    }
+
+    table {
+      width: 100%;
+      min-width: 660px;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      padding: 13px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      color: var(--muted);
+      font: 500 10px/1.6 var(--mono);
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+
+    td:first-child { color: var(--text); font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    .dim { color: var(--muted); }
+    .appendix { margin-top: 18px; overflow: hidden; }
+
+    .appendix summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 19px 22px;
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+      list-style: none;
+    }
+
+    .appendix summary::-webkit-details-marker { display: none; }
+    .appendix summary::after {
+      color: var(--cyan);
+      content: "+";
+      font: 500 20px var(--mono);
+    }
+
+    .appendix[open] summary::after { content: "−"; }
+    .appendix-content {
+      padding: 0 clamp(20px, 5vw, 38px) 28px;
+      border-top: 1px solid var(--border);
+    }
+
+    .appendix-content h2 { font-size: 18px; }
+    .appendix-content p, .appendix-content li { color: var(--muted); }
+    .appendix-content strong { color: var(--text); }
+
+    .footnote {
+      margin: 22px 2px 0;
+      color: var(--muted);
+      font: 11px/1.7 var(--mono);
+      text-align: center;
+    }
+
+    @media (max-width: 620px) {
+      .page { width: min(100% - 24px, 860px); padding-top: 22px; }
+      .status-bar { gap: 8px 14px; padding: 11px 12px; }
+      .status-item { gap: 6px; }
+      .card { border-radius: 13px; }
+      .formula { padding-right: 14px; padding-left: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div class="status-bar" aria-label="文件資訊">
+        <div class="status-item"><span class="status-label">CATEGORY</span><span class="status-value"><span class="status-dot"></span>GPU / LLM 推論優化</span></div>
+        <div class="status-item"><span class="status-label">TAGS</span><span class="status-tags"><span class="badge">FlashAttention</span><span class="badge">Transformer</span><span class="badge">HBM · SRAM</span></span></div>
+        <div class="status-item"><span class="status-label">DATE</span><span class="status-value">2026-12-03</span></div>
+      </div>
+      <p class="eyebrow">GPU Memory Hierarchy / 02</p>
+      <h1><span class="badge">FlashAttention</span><br>打破 GPU 記憶體頻寬牆的 IO 感知演算法</h1>
+      <p class="subtitle">不改變注意力結果，改變資料在 HBM 與 SRAM 之間移動的方式。</p>
+    </header>
+
+    <section class="card" aria-labelledby="main-content-title">
+      <p class="section-label" id="main-content-title">Core / 核心主版面</p>
+
+      <h2>瓶頸不只在計算，也在搬資料</h2>
+      <p class="lead">標準 <span class="badge">Attention</span> 會形成 $N\times N$ 的分數矩陣。若中間分數或權重寫入 <span class="badge">HBM</span> 後又讀回，資料搬運可能成為瓶頸。</p>
+      <p><strong><span class="badge">FlashAttention</span> 是 IO 感知的精確注意力演算法：</strong>把輸入切成小區塊，在較小但較快的 <span class="badge">SRAM</span>（例如 <span class="badge">shared memory</span>）中重用資料、更新中間結果，避免將完整的 $N\times N$ 矩陣寫回 HBM。</p>
+
+      <h2>經典公式：注意力如何整合資訊？</h2>
+      <p><span class="badge">Query (Q)</span> 與 <span class="badge">Key (K)</span> 計算關聯權重，再依權重彙整 <span class="badge">Value (V)</span>：</p>
+      <div class="formula"><div class="math-display">$$\operatorname{Attention}(Q,K,V)=\operatorname{softmax}\left(\frac{QK^\mathsf{T}}{\sqrt{d_k}}\right)V$$</div></div>
+      <p>若 $Q,K,V\in\mathbb{R}^{N\times d}$，$QK^\mathsf{T}$ 會產生 $N\times N$ 的分數矩陣。分階段的標準實作可能將分數或 Softmax 權重寫入 HBM，再由後續運算讀回。</p>
+
+      <h2>FlashAttention：分塊計算與在線 Softmax</h2>
+      <ol>
+        <li>將 $Q$、$K$、$V$ 切成 tiles（小區塊），依序載入 SRAM。</li>
+        <li>在區塊內計算局部的 $QK^\mathsf{T}$ 分數，不建立完整的 $N\times N$ 矩陣。</li>
+        <li>利用在線 <span class="badge">Softmax</span> 更新每列的最大值、指數和及加權輸出累積量。</li>
+        <li>處理完所有區塊後正規化輸出；結果等價於標準注意力（浮點運算次序會造成些微差異）。</li>
+      </ol>
+
+      <p>對一列分數 $s_j$，以最大值 $m$ 穩定 Softmax，維護指數和 $\ell$ 與加權輸出累積量 $u$：</p>
+      <div class="formula"><div class="math-display">$$m=\max_j s_j,\qquad \ell=\sum_j e^{s_j-m},\qquad u=\sum_j e^{s_j-m}v_j,\qquad o=\frac{u}{\ell}$$</div></div>
+      <p>新區塊加入時，令 $m'=\max(m,\max_{j\in\mathrm{block}}s_j)$，重縮放舊累積量後併入新分數：</p>
+      <div class="formula"><div class="math-display">$$\ell'=e^{m-m'}\ell+\sum_{j\in\mathrm{block}}e^{s_j-m'},\qquad u'=e^{m-m'}u+\sum_{j\in\mathrm{block}}e^{s_j-m'}v_j$$</div></div>
+
+      <h2>HBM 與 SRAM：IO 複雜度對比</h2>
+      <p>以下比較會將完整注意力分數／權重矩陣物化到 HBM 的標準實作。$M$ 是可用 SRAM 容量（以元素數計），並假設 $d\le M\le Nd$。這些是資料搬移量，不是乘加運算量。</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>衡量項目</th><th>標準物化注意力</th><th>FlashAttention（分塊）</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>HBM ↔ SRAM 搬移</td>
+              <td><span class="badge rose">Θ(Nd + N²)</span><br><span class="dim">含約 N² 個分數／權重的讀寫</span></td>
+              <td><span class="badge green">Θ(Nd + N²d² / M)</span><br><span class="dim">分塊重用輸入，避免完整矩陣往返</span></td>
+            </tr>
+            <tr>
+              <td>中間資料／工作集</td>
+              <td><span class="badge rose">N²</span> 個矩陣元素可能位於 HBM</td>
+              <td>SRAM 同時保留一組 tiles 與統計量，工作集受 <span class="badge">M</span> 限制</td>
+            </tr>
+            <tr>
+              <td>SRAM 區塊搬移</td>
+              <td class="dim">依分塊與實作而異；物化矩陣仍需 HBM 讀寫</td>
+              <td><span class="badge">O(Nd + N²d/B<sub>r</sub> + N²d/B<sub>c</sub> + N²)</span><br><span class="dim">簡化 tile 級估算，非所有 kernel 的固定界限</span></td>
+            </tr>
+            <tr>
+              <td>稠密注意力計算量</td>
+              <td><span class="badge">Θ(N²d)</span></td>
+              <td><span class="badge">Θ(N²d)</span>；沒有消除注意力本身的乘加</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>FlashAttention 的標準 HBM IO 上界為：</p>
+      <div class="formula"><div class="math-display">$$\operatorname{IO}_{\mathrm{HBM}}=O\left(Nd+\frac{N^2d^2}{M}\right)$$</div></div>
+      <div class="callout">
+        <p><strong>核心洞察：</strong>FlashAttention 降低的是 HBM 搬運與中間空間壓力；稠密注意力的計算量仍約為 <span class="badge">Θ(N²d)</span>，並未因此變成線性時間。</p>
+      </div>
+    </section>
+
+    <details class="appendix">
+      <summary><span>Appendix / 補充區域</span><span class="badge">展開深入閱讀</span></summary>
+      <div class="appendix-content">
+        <h2>HBM 與 SRAM 的分工</h2>
+        <ul>
+          <li><span class="badge">HBM</span>（High-Bandwidth Memory）是 GPU 外部高頻寬記憶體，容量大，常存放模型張量及長序列中間結果。</li>
+          <li><span class="badge">SRAM</span>（Static Random-Access Memory）是 GPU 內部較小、存取較快的片上記憶體；shared memory 是常見例子，可暫存 tiles 供運算單元重用。</li>
+          <li>理論上的 IO 複雜度通常計數 HBM 與 SRAM 間搬移的元素；SRAM 內部讀寫次數會依區塊尺寸、暫存器配置、融合方式及 bank 存取而變。</li>
+        </ul>
+
+        <h2>SRAM tile 級讀寫估算</h2>
+        <p>以 $B_r\times B_c$ 的 Query-Key 區塊為例，若只計 tile 級數值搬移並忽略暫存器內重用，可用下式粗略描述一種分塊排程：</p>
+        <div class="formula"><div class="math-display">$$\operatorname{IO}_{\mathrm{SRAM}}=O\left(Nd+\frac{N^2d}{B_r}+\frac{N^2d}{B_c}+N^2\right)$$</div></div>
+        <p>各項概略反映輸入載入、跨區塊重用 $K,V$ 與輸出累積，以及局部分數區塊搬移。這是指定排程下的粗略估算，不是所有 GPU kernel 共用的標準界限；FlashAttention 常見的理論保證主要是 HBM 與 SRAM 間的 IO 上界。</p>
+
+        <h2>為什麼 SRAM 容量 $M$ 會影響 HBM IO？</h2>
+        <p>區塊可在 SRAM 內重用；在資源允許時，較大的 SRAM 可容納較大的 tile，減少重複載入。理論界限</p>
+        <div class="formula"><div class="math-display">$$O\left(Nd+\frac{N^2d^2}{M}\right)$$</div></div>
+        <p>描述 HBM 與 SRAM 間搬移元素數的漸進上界，並不是 GPU 實際耗時公式。實際延遲還受記憶體頻寬、運算吞吐量、佔用率與 kernel 實作影響。</p>
+
+        <h2>與 KV Cache 的分工</h2>
+        <p><span class="badge">KV Cache</span> 在自回歸 Decode 中保存先前 token 的 Key、Value，避免重新計算它們；<span class="badge">FlashAttention</span> 則以 IO 感知方式計算注意力、減少中間資料搬運。兩者處理不同瓶頸，可在同一個推論系統中搭配使用。</p>
+      </div>
+    </details>
+
+    <p class="footnote">END OF NOTE // GPU MEMORY HIERARCHY</p>
+  </main>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</body>
+</html>

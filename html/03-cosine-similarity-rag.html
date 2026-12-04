@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090D16">
+  <meta name="description" content="用餘弦相似度理解 RAG 如何比較高維 Embedding 向量並檢索相關片段。">
+  <title>RAG 檢索核心｜餘弦相似度與高維向量空間</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #090D16;
+      --card: #111827;
+      --border: #1E293B;
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --cyan: #00F0FF;
+      --green: #10B981;
+      --rose: #F43F5E;
+      --mono: "JetBrains Mono", monospace;
+      --sans: "Inter", "Noto Sans TC", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background-color: var(--page);
+      background-image:
+        radial-gradient(ellipse 78% 38% at 50% -8%, rgba(0, 240, 255, .11), transparent 72%),
+        radial-gradient(ellipse 44% 64% at 0% 48%, rgba(99, 102, 241, .075), transparent 74%),
+        radial-gradient(ellipse 44% 64% at 100% 58%, rgba(0, 240, 255, .055), transparent 74%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke='%2300F0FF' stroke-width='1' opacity='.08'%3E%3Cpath d='M32 25v14m-7-7h14M96 89v14m-7-7h14M128 25v14m-7-7h14'/%3E%3Cpath d='M32 64h18v16h18v16h28M128 96h-12V64h-20M32 128l8-8 8 8-8 8z'/%3E%3Crect x='57' y='57' width='14' height='14' rx='2'/%3E%3Crect x='121' y='25' width='14' height='14' rx='2'/%3E%3C/g%3E%3Cg fill='%2300F0FF' opacity='.08'%3E%3Ccircle cx='68' cy='96' r='2'/%3E%3Ccircle cx='96' cy='96' r='2'/%3E%3Ccircle cx='116' cy='64' r='2'/%3E%3C/g%3E%3C/svg%3E"),
+        linear-gradient(rgba(0, 240, 255, .065) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 240, 255, .065) 1px, transparent 1px),
+        linear-gradient(rgba(0, 240, 255, .03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 240, 255, .03) 1px, transparent 1px);
+      background-position: center top, left center, right center, 0 0, 0 0, 0 0, 0 0, 0 0;
+      background-repeat: no-repeat, no-repeat, no-repeat, repeat, repeat, repeat, repeat, repeat;
+      background-size: 100% 720px, 520px 100%, 520px 100%, 160px 160px, 160px 160px, 160px 160px, 32px 32px, 32px 32px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.8;
+    }
+
+    .page {
+      width: min(100% - 40px, 860px);
+      margin: 0 auto;
+      padding: 48px 0 72px;
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 22px;
+      padding: 13px 17px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: rgba(17, 24, 39, .72);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+      color: var(--muted);
+      font: 500 11px/1.6 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+    }
+
+    .status-item { display: flex; gap: 9px; align-items: baseline; }
+    .status-label { color: var(--cyan); }
+    .status-value { color: var(--text); letter-spacing: 0; text-transform: none; }
+    .status-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .status-tags .badge { font-size: 9px; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      display: inline-block;
+      margin-right: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 12px rgba(16, 185, 129, .55);
+    }
+
+    .eyebrow {
+      margin: 42px 0 12px;
+      color: var(--cyan);
+      font: 600 11px/1.5 var(--mono);
+      letter-spacing: .16em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      max-width: 800px;
+      margin: 0;
+      font-size: clamp(32px, 6vw, 48px);
+      font-weight: 700;
+      letter-spacing: -.045em;
+      line-height: 1.25;
+    }
+
+    .subtitle {
+      max-width: 740px;
+      margin: 16px 0 30px;
+      color: var(--muted);
+      font-size: clamp(15px, 2.5vw, 18px);
+    }
+
+    .card, .appendix {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: rgba(17, 24, 39, 0.85);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+    }
+
+    .card { padding: clamp(22px, 5vw, 40px); }
+    .section-label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0 0 28px;
+      color: var(--cyan);
+      font: 600 11px/1.5 var(--mono);
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+
+    .section-label::before {
+      width: 22px;
+      height: 1px;
+      content: "";
+      background: var(--cyan);
+    }
+
+    h2 {
+      margin: 34px 0 12px;
+      font-size: 21px;
+      line-height: 1.45;
+      letter-spacing: -.02em;
+    }
+
+    h3 {
+      margin: 27px 0 8px;
+      font-size: 16px;
+      line-height: 1.5;
+    }
+
+    p { margin: 10px 0 16px; }
+    .lead { color: var(--muted); font-size: 16px; }
+    strong { color: var(--text); font-weight: 600; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      vertical-align: .12em;
+      padding: 2px 8px;
+      border: 1px solid rgba(0, 240, 255, .34);
+      border-radius: 999px;
+      background: rgba(0, 240, 255, .09);
+      color: var(--cyan);
+      font: 500 .78em/1.6 var(--mono);
+      white-space: nowrap;
+    }
+
+    .badge.green {
+      border-color: rgba(16, 185, 129, .38);
+      background: rgba(16, 185, 129, .10);
+      color: var(--green);
+    }
+
+    .badge.rose {
+      border-color: rgba(244, 63, 94, .42);
+      background: rgba(244, 63, 94, .10);
+      color: var(--rose);
+    }
+
+    .formula {
+      position: relative;
+      margin: 20px 0 22px;
+      padding: 38px 20px 20px;
+      overflow-x: auto;
+      border: 1px solid #263449;
+      border-radius: 10px;
+      background: #080D17;
+    }
+
+    .formula::before {
+      position: absolute;
+      top: 0;
+      left: 0;
+      padding: 7px 12px;
+      border-right: 1px solid #263449;
+      border-bottom: 1px solid #263449;
+      border-radius: 0 0 8px 0;
+      color: var(--green);
+      content: "FORMULA";
+      font: 600 9px/1.4 var(--mono);
+      letter-spacing: .16em;
+    }
+
+    .formula .math-display { min-width: max-content; color: var(--text); }
+    .formula .katex-display { margin: .2em 0; text-align: left; }
+    .formula .katex { color: var(--text); }
+
+    ul, ol { padding-left: 1.35em; }
+    li { margin: 8px 0; padding-left: 3px; }
+    li::marker { color: var(--cyan); }
+
+    .callout {
+      margin: 24px 0;
+      padding: 16px 18px;
+      border: 1px solid rgba(0, 240, 255, .28);
+      border-left: 3px solid var(--cyan);
+      border-radius: 9px;
+      background: rgba(0, 240, 255, .045);
+    }
+
+    .callout p { margin: 0; }
+    .callout strong { color: var(--cyan); }
+
+    .table-wrap {
+      margin: 18px 0 22px;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(8, 13, 23, .42);
+    }
+
+    table {
+      width: 100%;
+      min-width: 700px;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      padding: 13px 14px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      color: var(--muted);
+      font: 500 10px/1.6 var(--mono);
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+
+    td:first-child { color: var(--text); font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    .dim { color: var(--muted); }
+
+    .range-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin: 17px 0 20px;
+    }
+
+    .range-card {
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(8, 13, 23, .48);
+    }
+
+    .range-score { display: block; margin-bottom: 7px; color: var(--cyan); font: 600 16px var(--mono); }
+    .range-card p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.65; }
+
+    .appendix { margin-top: 18px; overflow: hidden; }
+    .appendix summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 19px 22px;
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+      list-style: none;
+    }
+
+    .appendix summary::-webkit-details-marker { display: none; }
+    .appendix summary::after {
+      color: var(--cyan);
+      content: "+";
+      font: 500 20px var(--mono);
+    }
+
+    .appendix[open] summary::after { content: "−"; }
+    .appendix-content {
+      padding: 0 clamp(20px, 5vw, 38px) 28px;
+      border-top: 1px solid var(--border);
+    }
+
+    .appendix-content h2 { font-size: 18px; }
+    .appendix-content p, .appendix-content li { color: var(--muted); }
+    .appendix-content strong { color: var(--text); }
+
+    .footnote {
+      margin: 22px 2px 0;
+      color: var(--muted);
+      font: 11px/1.7 var(--mono);
+      text-align: center;
+    }
+
+    @media (max-width: 620px) {
+      .page { width: min(100% - 24px, 860px); padding-top: 22px; }
+      .status-bar { gap: 8px 14px; padding: 11px 12px; }
+      .status-item { gap: 6px; }
+      .card { border-radius: 13px; }
+      .formula { padding-right: 14px; padding-left: 14px; }
+      .range-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div class="status-bar" aria-label="文件資訊">
+        <div class="status-item"><span class="status-label">CATEGORY</span><span class="status-value"><span class="status-dot"></span>RAG / 向量檢索</span></div>
+        <div class="status-item"><span class="status-label">TAGS</span><span class="status-tags"><span class="badge">Embedding</span><span class="badge">Cosine Similarity</span><span class="badge">ANN</span></span></div>
+        <div class="status-item"><span class="status-label">DATE</span><span class="status-value">2026-12-04</span></div>
+      </div>
+      <p class="eyebrow">Retrieval Foundations / 03</p>
+      <h1>RAG 檢索核心：<br><span class="badge">Cosine Similarity</span> 與高維向量空間</h1>
+      <p class="subtitle">透過向量夾角找出語意方向相近的文件片段，為生成模型準備更相關的上下文。</p>
+    </header>
+
+    <section class="card" aria-labelledby="main-content-title">
+      <p class="section-label" id="main-content-title">Core / 核心主版面</p>
+
+      <h2>一句話白話理解</h2>
+      <p class="lead"><span class="badge">Embedding</span> 把文字投影到高維向量空間。可以把<strong>方向</strong>想成語意主題，把<strong>長度</strong>想成訊號強弱；某些未正規化表示可能帶有詞頻訊號，但這不是通用規則。</p>
+      <p><span class="badge">RAG</span> 將文件片段與問題各自轉成向量，再比較它們的夾角：<strong>方向越接近，餘弦相似度通常越高，片段也越可能語意相關。</strong>正規化後比較方向，可避免單純因向量較長而得到更高分。</p>
+
+      <h2>經典公式：餘弦相似度</h2>
+      <p>對兩個非零向量 $\mathbf{A},\mathbf{B}\in\mathbb{R}^d$，其相似度為：</p>
+      <div class="formula"><div class="math-display">$$\cos(\theta)=\frac{\mathbf{A}\cdot\mathbf{B}}{\|\mathbf{A}\|_2\,\|\mathbf{B}\|_2}$$</div></div>
+      <p>展開內積與 L2 範數：</p>
+      <div class="formula"><div class="math-display">$$\cos(\theta)=\frac{\displaystyle\sum_{i=1}^{d}A_iB_i}{\displaystyle\sqrt{\sum_{i=1}^{d}A_i^2}\,\sqrt{\sum_{i=1}^{d}B_i^2}}$$</div></div>
+      <ul>
+        <li><span class="badge">分子 · Dot Product</span> $\mathbf{A}\cdot\mathbf{B}$：累加各維度的對應分量乘積；同向分量帶來正貢獻，正交時內積為零，反向時為負。</li>
+        <li><span class="badge">分母 · L2 Norm</span> $\|\mathbf{A}\|_2\|\mathbf{B}\|_2$：除去向量長度，讓分數主要反映夾角，而非向量大小。</li>
+        <li><span class="badge">θ</span> 是向量夾角；角度越小，$\cos(\theta)$ 越接近 $1$。</li>
+      </ul>
+
+      <h2>分數怎麼判讀？</h2>
+      <p>非零向量的餘弦相似度落在 <span class="badge">[-1, 1]</span>。分數不是通用的相關機率，也沒有適用所有模型的固定門檻。</p>
+      <div class="range-grid">
+        <div class="range-card"><span class="range-score">≈ +1</span><p>方向相近、夾角小；通常代表語意方向較接近。</p></div>
+        <div class="range-card"><span class="range-score">≈ 0</span><p>近乎正交、方向關聯較弱；意義仍取決於 Embedding 模型。</p></div>
+        <div class="range-card"><span class="range-score">≈ −1</span><p>方向相反；不應直接解讀成「相似度為負幾分」。</p></div>
+      </div>
+
+      <h2>三種常見檢索度量</h2>
+      <p>令向量維度為 $d$。對稠密向量，三種度量的單次精確計算通常都需要掃描每一維，時間複雜度為 <span class="badge">O(d)</span>。</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>度量</th><th>關注維度</th><th>分數方向／範圍</th><th>RAG 適用場景</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge">Cosine Similarity</span></td>
+              <td>方向；以範數消除長度影響</td>
+              <td>越大越相似；<span class="badge">[-1,1]</span></td>
+              <td>語意 Embedding 檢索，不希望長度主導排名</td>
+            </tr>
+            <tr>
+              <td><span class="badge">L2 Euclidean Distance</span></td>
+              <td>方向與長度的幾何距離</td>
+              <td>越小越接近；<span class="badge">[0, ∞)</span></td>
+              <td>模型／索引以距離為目標，或尺度本身有意義</td>
+            </tr>
+            <tr>
+              <td><span class="badge">Dot Product</span></td>
+              <td>方向與長度都會影響</td>
+              <td>通常越大越匹配；無固定上下界</td>
+              <td>模型以內積訓練，或需保留向量幅度訊號</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout">
+        <p><strong>實務重點：</strong>度量要與 Embedding 模型及索引設定一致。若向量已做 L2 正規化，Cosine 與 Dot Product 的排名等價；未正規化時，內積可能被向量長度影響。</p>
+      </div>
+
+      <h2>RAG 檢索流程</h2>
+      <ol>
+        <li>將文件切成 chunks，使用同一個 Embedding 模型產生文件向量。</li>
+        <li>使用者提問後，將問題轉成查詢向量。</li>
+        <li>使用選定的相似度／距離度量搜尋向量索引，取回 Top-<span class="badge">K</span> 片段。</li>
+        <li>將片段作為上下文交給生成模型；有需要時，再用 <span class="badge">reranker</span> 重排候選片段。</li>
+      </ol>
+    </section>
+
+    <details class="appendix">
+      <summary><span>Appendix / 補充區域</span><span class="badge">展開深入閱讀</span></summary>
+      <div class="appendix-content">
+        <h2>向量正規化後，Cosine 與 Dot Product 為何等價？</h2>
+        <p>將非零向量正規化成單位向量：</p>
+        <div class="formula"><div class="math-display">$$\hat{\mathbf{A}}=\frac{\mathbf{A}}{\|\mathbf{A}\|_2},\qquad \hat{\mathbf{B}}=\frac{\mathbf{B}}{\|\mathbf{B}\|_2}$$</div></div>
+        <p>單位向量長度皆為 $1$，所以它們的內積就是餘弦相似度：</p>
+        <div class="formula"><div class="math-display">$$\hat{\mathbf{A}}\cdot\hat{\mathbf{B}}=\frac{\mathbf{A}\cdot\mathbf{B}}{\|\mathbf{A}\|_2\,\|\mathbf{B}\|_2}=\cos(\theta)$$</div></div>
+        <p>因此，對同一組 L2 正規化向量，Cosine 由高至低與 Dot Product 由高至低排序相同。正規化向量的 L2 距離也滿足：</p>
+        <div class="formula"><div class="math-display">$$\|\hat{\mathbf{A}}-\hat{\mathbf{B}}\|_2^2=2-2\cos(\theta)$$</div></div>
+        <p>所以依 L2 距離由小至大排序，也會得到相同近鄰排名。零向量無法正規化，Cosine 對零向量未定義；實作時須依模型或資料庫規則處理。</p>
+
+        <h2>ANN：近似最近鄰如何加速搜尋？</h2>
+        <p>對資料庫內 $N$ 個向量逐一精確比對，查詢成本約為 <span class="badge">O(Nd)</span>。<span class="badge">ANN</span> 先建立索引，查詢時只搜尋可能相關的區域或候選集合，以較少計算換取近似的 Top-K 結果；索引方法會影響速度、記憶體用量與召回率。</p>
+        <ul>
+          <li><span class="badge">FAISS</span>：向量搜尋函式庫，提供 Flat 精確搜尋，以及 <span class="badge">IVF</span>、<span class="badge">HNSW</span>、<span class="badge">PQ</span> 等索引。</li>
+          <li><span class="badge">Milvus</span>：可管理多種 ANN 索引的向量資料庫，支援持久化與向量檢索服務。</li>
+          <li><span class="badge">Pinecone</span>：託管式向量資料庫，提供索引、儲存與近似向量查詢服務。</li>
+        </ul>
+        <p>ANN 常用 Recall@K 與延遲評估；提高搜尋範圍可能提高召回率，但也會增加查詢成本。選型需配合資料規模、更新需求與可接受的品質取捨。</p>
+      </div>
+    </details>
+
+    <p class="footnote">END OF NOTE // VECTOR RETRIEVAL</p>
+  </main>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</body>
+</html>

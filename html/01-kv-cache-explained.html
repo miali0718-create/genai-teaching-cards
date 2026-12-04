@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090D16">
+  <meta name="description" content="用淺顯方式理解 KV Cache 如何以記憶體換取大型語言模型推論時間。">
+  <title>KV Cache 推論加速｜用記憶體換取時間的藝術</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #090D16;
+      --card: #111827;
+      --border: #1E293B;
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --cyan: #00F0FF;
+      --green: #10B981;
+      --rose: #F43F5E;
+      --mono: "JetBrains Mono", monospace;
+      --sans: "Inter", "Noto Sans TC", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background-color: var(--page);
+      background-image:
+        radial-gradient(ellipse 78% 38% at 50% -8%, rgba(0, 240, 255, .11), transparent 72%),
+        radial-gradient(ellipse 44% 64% at 0% 48%, rgba(99, 102, 241, .075), transparent 74%),
+        radial-gradient(ellipse 44% 64% at 100% 58%, rgba(0, 240, 255, .055), transparent 74%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke='%2300F0FF' stroke-width='1' opacity='.08'%3E%3Cpath d='M32 25v14m-7-7h14M96 89v14m-7-7h14M128 25v14m-7-7h14'/%3E%3Cpath d='M32 64h18v16h18v16h28M128 96h-12V64h-20M32 128l8-8 8 8-8 8z'/%3E%3Crect x='57' y='57' width='14' height='14' rx='2'/%3E%3Crect x='121' y='25' width='14' height='14' rx='2'/%3E%3C/g%3E%3Cg fill='%2300F0FF' opacity='.08'%3E%3Ccircle cx='68' cy='96' r='2'/%3E%3Ccircle cx='96' cy='96' r='2'/%3E%3Ccircle cx='116' cy='64' r='2'/%3E%3C/g%3E%3C/svg%3E"),
+        linear-gradient(rgba(0, 240, 255, .065) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 240, 255, .065) 1px, transparent 1px),
+        linear-gradient(rgba(0, 240, 255, .03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 240, 255, .03) 1px, transparent 1px);
+      background-position: center top, left center, right center, 0 0, 0 0, 0 0, 0 0, 0 0;
+      background-repeat: no-repeat, no-repeat, no-repeat, repeat, repeat, repeat, repeat, repeat;
+      background-size: 100% 720px, 520px 100%, 520px 100%, 160px 160px, 160px 160px, 160px 160px, 32px 32px, 32px 32px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.8;
+    }
+
+    .page {
+      width: min(100% - 40px, 860px);
+      margin: 0 auto;
+      padding: 48px 0 72px;
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px 22px;
+      padding: 13px 17px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: rgba(17, 24, 39, .72);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+      color: var(--muted);
+      font: 500 11px/1.6 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+    }
+
+    .status-item { display: flex; gap: 9px; align-items: baseline; }
+    .status-label { color: var(--cyan); }
+    .status-value { color: var(--text); letter-spacing: 0; text-transform: none; }
+    .status-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .status-tags .badge { font-size: 9px; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      display: inline-block;
+      margin-right: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 12px rgba(16, 185, 129, .55);
+    }
+
+    .eyebrow {
+      margin: 42px 0 12px;
+      color: var(--cyan);
+      font: 600 11px/1.5 var(--mono);
+      letter-spacing: .16em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      max-width: 760px;
+      margin: 0;
+      font-size: clamp(32px, 6vw, 52px);
+      font-weight: 700;
+      letter-spacing: -.045em;
+      line-height: 1.22;
+    }
+
+    .subtitle {
+      max-width: 690px;
+      margin: 16px 0 30px;
+      color: var(--muted);
+      font-size: clamp(15px, 2.5vw, 18px);
+    }
+
+    .card, .appendix {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: rgba(17, 24, 39, 0.85);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+    }
+
+    .card { padding: clamp(22px, 5vw, 42px); }
+    .section-label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0 0 28px;
+      color: var(--cyan);
+      font: 600 11px/1.5 var(--mono);
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+
+    .section-label::before {
+      width: 22px;
+      height: 1px;
+      content: "";
+      background: var(--cyan);
+    }
+
+    h2 {
+      margin: 34px 0 12px;
+      font-size: 21px;
+      line-height: 1.45;
+      letter-spacing: -.02em;
+    }
+
+    h3 {
+      margin: 27px 0 8px;
+      font-size: 16px;
+      line-height: 1.5;
+    }
+
+    p { margin: 10px 0 16px; }
+    .lead { color: var(--muted); font-size: 16px; }
+    strong { color: var(--text); font-weight: 600; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      vertical-align: .12em;
+      padding: 2px 8px;
+      border: 1px solid rgba(0, 240, 255, .34);
+      border-radius: 999px;
+      background: rgba(0, 240, 255, .09);
+      color: var(--cyan);
+      font: 500 .78em/1.6 var(--mono);
+      white-space: nowrap;
+    }
+
+    .badge.green {
+      border-color: rgba(16, 185, 129, .38);
+      background: rgba(16, 185, 129, .10);
+      color: var(--green);
+    }
+
+    .badge.rose {
+      border-color: rgba(244, 63, 94, .42);
+      background: rgba(244, 63, 94, .10);
+      color: var(--rose);
+    }
+
+    .formula {
+      position: relative;
+      margin: 20px 0 22px;
+      padding: 38px 20px 20px;
+      overflow-x: auto;
+      border: 1px solid #263449;
+      border-radius: 10px;
+      background: #080D17;
+    }
+
+    .formula::before {
+      position: absolute;
+      top: 0;
+      left: 0;
+      padding: 7px 12px;
+      border-right: 1px solid #263449;
+      border-bottom: 1px solid #263449;
+      border-radius: 0 0 8px 0;
+      color: var(--green);
+      content: "FORMULA";
+      font: 600 9px/1.4 var(--mono);
+      letter-spacing: .16em;
+    }
+
+    .formula .math-display { min-width: max-content; color: var(--text); }
+    .formula .katex-display { margin: .2em 0; text-align: left; }
+    .formula .katex { color: var(--text); }
+
+    ul, ol { padding-left: 1.35em; }
+    li { margin: 8px 0; padding-left: 3px; }
+    li::marker { color: var(--cyan); }
+
+    .callout {
+      margin: 24px 0;
+      padding: 16px 18px;
+      border: 1px solid rgba(244, 63, 94, .34);
+      border-left: 3px solid var(--rose);
+      border-radius: 9px;
+      background: rgba(244, 63, 94, .055);
+    }
+
+    .callout p { margin: 0; }
+    .callout strong { color: var(--rose); }
+
+    .complexity {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin: 18px 0;
+    }
+
+    .metric {
+      min-width: 0;
+      padding: 15px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(8, 13, 23, .62);
+    }
+
+    .metric-label { display: block; margin-bottom: 9px; color: var(--muted); font-size: 12px; }
+    .metric-note { display: block; margin-top: 8px; color: var(--muted); font-size: 11px; line-height: 1.6; }
+
+    .compare {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin: 18px 0;
+    }
+
+    .compare article {
+      padding: 17px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(8, 13, 23, .48);
+    }
+
+    .compare h3 { margin: 0 0 7px; }
+    .compare p { margin: 0; color: var(--muted); font-size: 13px; }
+    .step {
+      display: grid;
+      grid-template-columns: 35px 1fr;
+      gap: 12px;
+      align-items: start;
+      margin: 15px 0;
+    }
+
+    .step-number {
+      display: grid;
+      width: 30px;
+      height: 30px;
+      place-items: center;
+      border: 1px solid rgba(0, 240, 255, .35);
+      border-radius: 8px;
+      color: var(--cyan);
+      font: 600 12px var(--mono);
+    }
+
+    .step p { margin: 0; }
+    .mantra {
+      margin: 22px 0 0;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      color: var(--green);
+      font-weight: 600;
+    }
+
+    .appendix { margin-top: 18px; overflow: hidden; }
+    .appendix summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 19px 22px;
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+      list-style: none;
+    }
+
+    .appendix summary::-webkit-details-marker { display: none; }
+    .appendix summary::after {
+      color: var(--cyan);
+      content: "+";
+      font: 500 20px var(--mono);
+    }
+    .appendix[open] summary::after { content: "−"; }
+    .appendix-content {
+      padding: 0 clamp(20px, 5vw, 38px) 28px;
+      border-top: 1px solid var(--border);
+    }
+    .appendix-content h2 { font-size: 18px; }
+    .appendix-content p, .appendix-content li { color: var(--muted); }
+    .appendix-content strong { color: var(--text); }
+
+    .footnote {
+      margin: 22px 2px 0;
+      color: var(--muted);
+      font: 11px/1.7 var(--mono);
+      text-align: center;
+    }
+
+    @media (max-width: 620px) {
+      .page { width: min(100% - 24px, 860px); padding-top: 22px; }
+      .status-bar { gap: 8px 14px; padding: 11px 12px; }
+      .status-item { gap: 6px; }
+      .complexity { grid-template-columns: 1fr; }
+      .compare { grid-template-columns: 1fr; }
+      .card { border-radius: 13px; }
+      .formula { padding-right: 14px; padding-left: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div class="status-bar" aria-label="文件資訊">
+        <div class="status-item"><span class="status-label">CATEGORY</span><span class="status-value"><span class="status-dot"></span>LLM 推論優化</span></div>
+        <div class="status-item"><span class="status-label">TAGS</span><span class="status-tags"><span class="badge">Transformer</span><span class="badge">Self-Attention</span><span class="badge">KV Cache</span></span></div>
+        <div class="status-item"><span class="status-label">DATE</span><span class="status-value">2026-12-02</span></div>
+      </div>
+      <p class="eyebrow">Inference Optimization / 01</p>
+      <h1><span class="badge">KV Cache</span> 推論加速：<br>用記憶體換取時間的藝術</h1>
+      <p class="subtitle">拆解 <span class="badge">Transformer</span> 自回歸生成如何重用已計算的注意力資訊，讓每一步少做重複工作。</p>
+    </header>
+
+    <section class="card" aria-labelledby="main-content-title">
+      <p class="section-label" id="main-content-title">Core / 核心主版面</p>
+
+      <h2>一句話理解</h2>
+      <p class="lead">大型語言模型（<span class="badge">LLM</span>）一次只生成一個 <span class="badge">token</span>。生成新 token 時，它需要參考前文；但前文的 <span class="badge">Key</span> 與 <span class="badge">Value</span> 早已計算過，不會因為後面又多了文字而改變。</p>
+      <p><strong><span class="badge">KV Cache</span> 把已算好的 <span class="badge">K</span> 和 <span class="badge">V</span> 暫存在記憶體中，下一步直接重用：以額外記憶體，換掉重複計算。</strong></p>
+
+      <h2><span class="badge">Attention</span> 如何「查詢」前文？</h2>
+      <p>在每一層的注意力計算中，當前 token 產生 <span class="badge">Query (Q)</span>，前文提供 <span class="badge">Key (K)</span> 與 <span class="badge">Value (V)</span>。$Q$ 和各個 $K$ 比較，得到注意力權重，再依權重加總 $V$：</p>
+      <div class="formula"><div class="math-display">$$\operatorname{Attention}(Q,K,V)=\operatorname{softmax}\left(\frac{QK^\mathsf{T}}{\sqrt{d_k}}\right)V$$</div></div>
+      <ul>
+        <li><span class="badge">Q</span>：目前這個 token 想從上下文找什麼。</li>
+        <li><span class="badge">K</span>：每個 token 提供的比對特徵。</li>
+        <li><span class="badge">V</span>：每個 token 提供的內容；依照注意力權重取用。</li>
+        <li>$d_k$ 是 Key 向量的維度；除以 $\sqrt{d_k}$ 可避免內積數值過大，讓 <span class="badge">Softmax</span> 較穩定。</li>
+      </ul>
+
+      <h2>快取如何隨生成更新？</h2>
+      <p>假設正在處理第 $t$ 個 token。模型只需為新 token 算出 $q_t,k_t,v_t$，把新的 $k_t,v_t$ 接到既有快取：</p>
+      <div class="formula"><div class="math-display">$$K_{1:t}=\operatorname{Concat}(K_{1:t-1},k_t),\qquad V_{1:t}=\operatorname{Concat}(V_{1:t-1},v_t)$$</div></div>
+      <p>接著用當前的 $q_t$ 查詢累積到第 $t$ 個 token 的快取：</p>
+      <div class="formula"><div class="math-display">$$o_t=\operatorname{softmax}\left(\frac{q_tK_{1:t}^{\mathsf T}}{\sqrt{d_k}}\right)V_{1:t}$$</div></div>
+      <p>在 <span class="badge">causal attention</span>（因果注意力）下，位置 $t$ 不會讀取未來位置。過去位置的隱藏狀態不會因未來 token 加入而改變，因此已計算的 $K,V$ 可以重用。每一個 <span class="badge">Transformer</span> 層都各自保存 $K,V$。</p>
+
+      <h2>快取省下什麼？注意力仍要做什麼？</h2>
+      <p>以下令 $N$ 為生成 token 數，固定輸入長度並忽略模型層數與向量維度。快取避免每一步重算前綴的 $K,V$；但每個新 Query 仍要比對歷史 Key。</p>
+      <div class="complexity" aria-label="複雜度對照">
+        <div class="metric">
+          <span class="metric-label">不使用快取：重算前綴的 K/V 投影</span>
+          <span class="badge rose">O(N²)</span>
+          <span class="metric-note">每一步都重新投影目前的整段前綴。</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">使用快取：新 token 的 K/V 投影</span>
+          <span class="badge green">O(N)</span>
+          <span class="metric-note">每步只新增當前 token 的 K/V。</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">使用快取：逐步查詢歷史 Key</span>
+          <span class="badge rose">O(N²)</span>
+          <span class="metric-note">注意力仍會隨歷史長度累積。</span>
+        </div>
+      </div>
+      <div class="callout">
+        <p><strong>關鍵：KV Cache 不會讓整體注意力成本完全變成線性。</strong>每個新 token 仍要和所有歷史 Key 比較；快取主要省下每一步重複處理舊 token 的工作。</p>
+      </div>
+
+      <h2>推論的兩個階段</h2>
+      <div class="step">
+        <span class="step-number">01</span>
+        <p><span class="badge">Prefill</span>（預填充）：模型一次處理輸入提示詞，建立各層的 $K,V$ 快取，並產生第一個輸出 token。整段輸入通常可平行處理，偏向計算密集。</p>
+      </div>
+      <div class="step">
+        <span class="step-number">02</span>
+        <p><span class="badge">Decode</span>（逐步解碼）：每一步輸入新 token，讀取既有快取、計算注意力並追加新的 $K,V$，再預測下一個 token。這時常受記憶體頻寬與快取讀取量影響。</p>
+      </div>
+      <p class="mantra">記憶口訣：Prefill 建快取；Decode 讀快取、長快取。</p>
+    </section>
+
+    <details class="appendix">
+      <summary><span>Appendix / 補充區域</span><span class="badge">展開深入閱讀</span></summary>
+      <div class="appendix-content">
+        <h2>KV Cache 佔多少記憶體？</h2>
+        <p>若每個快取數值使用 $b$ bytes，忽略額外配置與對齊開銷，快取容量可估為：</p>
+        <div class="formula"><div class="math-display">$$M_{\mathrm{KV}}=2LBSn_{\mathrm{KV}}d_{\mathrm{head}}b\quad\text{bytes}$$</div></div>
+        <ul>
+          <li>第一個 $2$：同時儲存 Key 和 Value。</li>
+          <li>$L$：Transformer 層數；$B$：批次中的序列數。</li>
+          <li>$S$：每條序列目前的 token 數（輸入加上已生成部分）。</li>
+          <li>$n_{\mathrm{KV}}$：每層 Key/Value 頭數；$d_{\mathrm{head}}$：每個頭的維度。</li>
+          <li>$b$：每個元素的位元組數，例如 <span class="badge">FP16</span>/<span class="badge">BF16</span> 通常是 $2$ bytes。</li>
+        </ul>
+        <p>例：若 $L=32$、$n_{\mathrm{KV}}=8$、$d_{\mathrm{head}}=128$、$S=8192$、$B=1$，且使用 <span class="badge">FP16</span>：</p>
+        <div class="formula"><div class="math-display">$$2\times32\times1\times8192\times8\times128\times2=1{,}073{,}741{,}824\ \text{bytes}\approx1\ \text{GiB}$$</div></div>
+        <p>批次數或上下文長度增加時，容量大致同比增加。實際用量還會受模型配置、快取精度及實作方式影響。</p>
+
+        <h2>為什麼有些模型較省 KV 記憶體？</h2>
+        <ul>
+          <li><span class="badge">MHA</span>（<span class="badge">Multi-Head Attention</span>）：各注意力頭通常各有一組 $K,V$。</li>
+          <li><span class="badge">MQA</span>（<span class="badge">Multi-Query Attention</span>）：多個 Query 頭共用一組 $K,V$，可大幅減少快取容量。</li>
+          <li><span class="badge">GQA</span>（<span class="badge">Grouped-Query Attention</span>）：多個 Query 頭分組共用 $K,V$，在容量與模型品質間折衷。</li>
+        </ul>
+        <p>估算容量時應使用 KV 頭數 $n_{\mathrm{KV}}$，而不是直接拿 Query 頭數代入。</p>
+
+        <h2>快取的邊界與取捨</h2>
+        <ul>
+          <li>KV Cache 省時間但耗記憶體；長上下文或高併發可能讓可用 <span class="badge">GPU</span> 記憶體不足。</li>
+          <li>Cache 不是永久記憶，也不代表模型理解或記住了對話；它只是當次生成中可重用的中間張量。</li>
+          <li><span class="badge">PagedAttention</span> 等分頁式快取管理方法，可更有效率地配置與管理快取區塊，但不會消除保存 $K,V$ 本身所需的容量。</li>
+        </ul>
+      </div>
+    </details>
+
+    <p class="footnote">END OF NOTE // INFERENCE SYSTEMS</p>
+  </main>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      renderMathInElement(document.body, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false }
+        ],
+        throwOnError: false
+      });
+    });
+  </script>
+</body>
+</html>
